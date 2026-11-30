@@ -53,6 +53,8 @@ jobs:
         run: pytest -v
 
       - name: Build binary with PyInstaller
+        env:
+          KIVY_GL_BACKEND: mock
         run: pyinstaller --noconfirm dns_changer.spec
 
       - name: Package macOS .app bundle

@@ -20,12 +20,12 @@ kivy_deps_kwargs = get_deps_minimal(video=None, audio=None, camera=None)
 
 win_trees = []
 if sys.platform == "win32":
-    try:
-        from kivy_deps import glew, sdl2
-
-        win_trees = [Tree(p) for p in (sdl2.dep_bins + glew.dep_bins)]
-    except ImportError:
-        pass
+    for _dep in ("sdl2", "glew", "angle"):
+        try:
+            _mod = __import__(f"kivy_deps.{_dep}", fromlist=["dep_bins"])
+            win_trees.extend(Tree(p) for p in _mod.dep_bins)
+        except ImportError:
+            pass
 
 a = Analysis(
     ["main.py"],
