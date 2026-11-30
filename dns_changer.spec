@@ -1,7 +1,11 @@
 # -*- mode: python ; coding: utf-8 -*-
 """Cross-platform PyInstaller spec for TondarTech DNS Changer."""
 
+import os
 import sys
+
+os.environ.setdefault("KIVY_GL_BACKEND", "mock")
+
 from kivy.tools.packaging.pyinstaller_hooks import (
     get_deps_minimal,
     hookspath,
