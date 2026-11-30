@@ -19,8 +19,16 @@ datas = [
     ("dns_changer/assets/fonts/tabler-icons.fontd", "dns_changer/assets/fonts"),
 ]
 
-# Keep Kivy's minimal dependencies (drops unused audio/video/camera providers).
-kivy_deps_kwargs = get_deps_minimal(video=None, audio=None, camera=None)
+# Keep Kivy's minimal dependencies and specify desktop providers directly so
+# get_deps_minimal() does not import kivy.core.window / OpenGL at build time.
+kivy_deps_kwargs = get_deps_minimal(
+    video=None,
+    audio=None,
+    camera=None,
+    spelling=None,
+    text="sdl2",
+    window="sdl2",
+)
 
 win_trees = []
 if sys.platform == "win32":
