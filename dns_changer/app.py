@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 from typing import Dict, Optional
 
 from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.window import Window
-from kivy.graphics import Color, RoundedRectangle
+from kivy.graphics import Color, Line, PopMatrix, PushMatrix, Rotate, RoundedRectangle
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
@@ -16,14 +17,27 @@ from kivy.uix.label import Label
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.textinput import TextInput
 
+from dns_changer import iconfonts
 from dns_changer.backend import DNSBackend, NetworkStatus, measure_dns_latency
 from dns_changer.presets import DNSPreset, PresetStore, validate_dns_pair
+
+
+_FONTS_DIR = Path(__file__).resolve().parent / "assets" / "fonts"
+iconfonts.register(
+    "tabler",
+    _FONTS_DIR / "tabler-icons.ttf",
+    _FONTS_DIR / "tabler-icons.fontd",
+)
 
 
 # Color palette (modern dark theme)
 BG_COLOR = (0.09, 0.10, 0.13, 1)
 CARD_COLOR = (0.14, 0.16, 0.21, 1)
+CARD_HOVER = (0.17, 0.20, 0.27, 1)
 CARD_SELECTED = (0.17, 0.24, 0.34, 1)
+BORDER_DEFAULT = (0.22, 0.25, 0.32, 0.5)
+BORDER_HOVER = (0.42, 0.50, 0.65, 1)
+BORDER_SELECTED = (0.20, 0.56, 0.96, 1)
 ACCENT_COLOR = (0.20, 0.56, 0.96, 1)
 SUCCESS_COLOR = (0.18, 0.74, 0.45, 1)
 WARN_COLOR = (0.95, 0.68, 0.22, 1)
@@ -58,6 +72,7 @@ class RoundedButton(Button):
         **kwargs: object,
     ) -> None:
         super().__init__(**kwargs)
+        self.markup = True
         self.background_normal = ""
         self.background_down = ""
         self.background_color = (0, 0, 0, 0)
@@ -84,6 +99,29 @@ class RoundedButton(Button):
             self._color_inst.rgba = self._base_color
 
 
+class IconButton(Button):
+    """Transparent icon-only button with optional rotation around its center."""
+
+    def __init__(self, angle: float = 0.0, **kwargs: object) -> None:
+        super().__init__(**kwargs)
+        self.markup = True
+        self.halign = "center"
+        self.valign = "middle"
+        self.background_normal = ""
+        self.background_down = ""
+        self.background_color = (0, 0, 0, 0)
+        with self.canvas.before:
+            PushMatrix()
+            self._rot = Rotate(angle=angle, origin=self.center)
+        with self.canvas.after:
+            PopMatrix()
+        self.bind(pos=self._sync_origin, size=self._sync_origin)
+
+    def _sync_origin(self, *_args: object) -> None:
+        self._rot.origin = self.center
+        self.text_size = self.size
+
+
 class PresetRow(BoxLayout):
     """Interactive row representing a single DNS preset."""
 
@@ -92,6 +130,8 @@ class PresetRow(BoxLayout):
         preset: DNSPreset,
         on_select: callable,
         on_delete: Optional[callable] = None,
+        on_pin: Optional[callable] = None,
+        pinned: bool = False,
     ) -> None:
         super().__init__(
             orientation="horizontal",
@@ -101,13 +141,31 @@ class PresetRow(BoxLayout):
             spacing=dp(10),
         )
         self.preset = preset
+        self._on_select = on_select
         self._selected = False
+        self._hovered = False
+        self._pin_btn: Optional[IconButton] = None
+        self._del_btn: Optional[RoundedButton] = None
+
         _apply_card_bg(self, CARD_COLOR, radius=10)
+        with self.canvas.after:
+            self._border_color = Color(*BORDER_DEFAULT)
+            self._border_line = Line(
+                rounded_rectangle=(self.x, self.y, self.width, self.height, dp(10)),
+                width=1.0,
+            )
+        self.bind(pos=self._sync_border, size=self._sync_border)
+        Window.bind(mouse_pos=self._on_mouse_pos)
 
         info_box = BoxLayout(orientation="vertical", spacing=dp(2))
-        title_text = preset.name if preset.is_builtin else f"{preset.name}  [Custom]"
+        title_text = (
+            preset.name
+            if preset.is_builtin
+            else f"{preset.name}  {iconfonts.icon('ti-brush', size=18, color='f2ad38')}"
+        )
         self.title_label = Label(
             text=title_text,
+            markup=True,
             font_size="15sp",
             bold=True,
             color=TEXT_PRIMARY,
@@ -135,39 +193,88 @@ class PresetRow(BoxLayout):
 
         self.latency_label = Label(
             text="-- ms",
-            font_size="13sp",
+            font_size="16sp",
             bold=True,
             color=TEXT_SECONDARY,
             size_hint_x=None,
-            width=dp(76),
+            width=dp(90),
             halign="right",
             valign="middle",
         )
         self.latency_label.bind(size=self._wrap_right)
         self.add_widget(self.latency_label)
 
-        select_btn = RoundedButton(
-            text="Select",
-            bg_color=MUTED_BTN,
-            size_hint=(None, None),
-            size=(dp(76), dp(36)),
-            pos_hint={"center_y": 0.5},
-            font_size="13sp",
-        )
-        select_btn.bind(on_release=lambda *_: on_select(preset))
-        self.add_widget(select_btn)
+        if on_pin is not None:
+            pin_icon = "ti-pin-filled" if pinned else "ti-pin"
+            pin_size = 26 if pinned else 21
+            pin_color = "f2ad38" if pinned else "a6b3c7"
+            pin_angle = 45.0 if pinned else 0.0
+            self._pin_btn = IconButton(
+                text=iconfonts.icon(pin_icon, size=pin_size, color=pin_color),
+                angle=pin_angle,
+                size_hint=(None, None),
+                size=(dp(44), dp(44)),
+                pos_hint={"center_y": 0.5},
+            )
+            self._pin_btn.bind(on_release=lambda *_: on_pin(preset))
+            self.add_widget(self._pin_btn)
 
         if not preset.is_builtin and on_delete is not None:
-            del_btn = RoundedButton(
-                text="Del",
+            self._del_btn = RoundedButton(
+                text=iconfonts.icon("ti-trash", size=15),
                 bg_color=DANGER_COLOR,
                 size_hint=(None, None),
-                size=(dp(52), dp(36)),
+                size=(dp(44), dp(36)),
                 pos_hint={"center_y": 0.5},
                 font_size="12sp",
             )
-            del_btn.bind(on_release=lambda *_: on_delete(preset))
-            self.add_widget(del_btn)
+            self._del_btn.bind(on_release=lambda *_: on_delete(preset))
+            self.add_widget(self._del_btn)
+
+    def cleanup(self) -> None:
+        Window.unbind(mouse_pos=self._on_mouse_pos)
+
+    def _sync_border(self, *_args: object) -> None:
+        self._border_line.rounded_rectangle = (
+            self.x,
+            self.y,
+            self.width,
+            self.height,
+            dp(10),
+        )
+
+    def _refresh_visual_state(self) -> None:
+        if self._selected:
+            self._bg_color_inst.rgba = CARD_SELECTED
+            self._border_color.rgba = BORDER_SELECTED
+            self._border_line.width = 1.6
+        elif self._hovered:
+            self._bg_color_inst.rgba = CARD_HOVER
+            self._border_color.rgba = BORDER_HOVER
+            self._border_line.width = 1.2
+        else:
+            self._bg_color_inst.rgba = CARD_COLOR
+            self._border_color.rgba = BORDER_DEFAULT
+            self._border_line.width = 1.0
+
+    def _on_mouse_pos(self, _window: object, pos: tuple[float, float]) -> None:
+        if not self.get_parent_window():
+            return
+        local_pos = self.to_widget(*pos)
+        hovered = self.collide_point(*local_pos)
+        if hovered != self._hovered:
+            self._hovered = hovered
+            self._refresh_visual_state()
+
+    def on_touch_down(self, touch: object) -> bool:
+        if self.collide_point(*touch.pos) and getattr(touch, "button", "left") == "left":
+            if self._pin_btn is not None and self._pin_btn.collide_point(*touch.pos):
+                return super().on_touch_down(touch)
+            if self._del_btn is not None and self._del_btn.collide_point(*touch.pos):
+                return super().on_touch_down(touch)
+            self._on_select(self.preset)
+            return True
+        return super().on_touch_down(touch)
 
     @staticmethod
     def _wrap_left(instance: Label, size: tuple[float, float]) -> None:
@@ -179,7 +286,7 @@ class PresetRow(BoxLayout):
 
     def set_selected(self, selected: bool) -> None:
         self._selected = selected
-        self._bg_color_inst.rgba = CARD_SELECTED if selected else CARD_COLOR
+        self._refresh_visual_state()
 
     def set_latency(self, latency_ms: Optional[float]) -> None:
         if latency_ms is None:
@@ -204,13 +311,16 @@ class DNSChangerRoot(BoxLayout):
         self.store = store
         self.selected_preset: Optional[DNSPreset] = None
         self._rows: Dict[str, PresetRow] = {}
+        self._latencies: Dict[str, Optional[float]] = {}
+        self._sort_mode: str = "default"
         self._busy = False
 
         Window.clearcolor = BG_COLOR
 
         self._build_header()
         self._build_body()
-        self._build_footer()
+        # Bottom status bar temporarily disabled; uncomment to restore:
+        # self._build_footer()
 
         self.refresh_presets()
         self.refresh_status()
@@ -227,7 +337,8 @@ class DNSChangerRoot(BoxLayout):
 
         left = BoxLayout(orientation="vertical", spacing=dp(2))
         title = Label(
-            text="TondarTech DNS Changer",
+            text=f"{iconfonts.icon('ti-shield-check', size=21, color='338ff5')}  TondarTech DNS Changer",
+            markup=True,
             font_size="20sp",
             bold=True,
             color=TEXT_PRIMARY,
@@ -272,10 +383,10 @@ class DNSChangerRoot(BoxLayout):
         header.add_widget(right)
 
         refresh_btn = RoundedButton(
-            text="Refresh",
+            text=f"{iconfonts.icon('ti-refresh', size=14)}  Refresh",
             bg_color=MUTED_BTN,
             size_hint=(None, None),
-            size=(dp(84), dp(38)),
+            size=(dp(98), dp(38)),
             pos_hint={"center_y": 0.5},
             font_size="13sp",
         )
@@ -289,7 +400,7 @@ class DNSChangerRoot(BoxLayout):
 
         # Left column: Preset list
         left_col = BoxLayout(orientation="vertical", spacing=dp(8), size_hint_x=0.62)
-        list_header = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(36))
+        list_header = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(36), spacing=dp(6))
         list_title = Label(
             text="DNS Presets",
             font_size="16sp",
@@ -301,12 +412,42 @@ class DNSChangerRoot(BoxLayout):
         list_title.bind(size=lambda inst, sz: setattr(inst, "text_size", (sz[0], None)))
         list_header.add_widget(list_title)
 
-        ping_btn = RoundedButton(
-            text="Test Latency",
+        self.sort_default_btn = RoundedButton(
+            text=f"{iconfonts.icon('ti-arrows-sort', size=14)}  Default",
             bg_color=MUTED_BTN,
             size_hint=(None, None),
-            size=(dp(116), dp(34)),
-            font_size="13sp",
+            size=(dp(88), dp(34)),
+            font_size="12sp",
+        )
+        self.sort_default_btn.bind(on_release=lambda *_: self.set_sort_mode("default"))
+        list_header.add_widget(self.sort_default_btn)
+
+        self.sort_name_btn = RoundedButton(
+            text=f"{iconfonts.icon('ti-sort-ascending-letters', size=14)}  Name",
+            bg_color=MUTED_BTN,
+            size_hint=(None, None),
+            size=(dp(82), dp(34)),
+            font_size="12sp",
+        )
+        self.sort_name_btn.bind(on_release=lambda *_: self.toggle_name_sort())
+        list_header.add_widget(self.sort_name_btn)
+
+        self.sort_latency_btn = RoundedButton(
+            text=f"{iconfonts.icon('ti-sort-ascending', size=14)}  Ping",
+            bg_color=MUTED_BTN,
+            size_hint=(None, None),
+            size=(dp(76), dp(34)),
+            font_size="12sp",
+        )
+        self.sort_latency_btn.bind(on_release=lambda *_: self.toggle_latency_sort())
+        list_header.add_widget(self.sort_latency_btn)
+
+        ping_btn = RoundedButton(
+            text=f"{iconfonts.icon('ti-activity', size=14)}  Test Latency",
+            bg_color=MUTED_BTN,
+            size_hint=(None, None),
+            size=(dp(124), dp(34)),
+            font_size="12sp",
         )
         ping_btn.bind(on_release=lambda *_: self.test_all_latencies())
         list_header.add_widget(ping_btn)
@@ -354,16 +495,24 @@ class DNSChangerRoot(BoxLayout):
         right_col.add_widget(self._labeled_field("Secondary DNS", self.secondary_input))
 
         btn_row = BoxLayout(orientation="horizontal", spacing=dp(8), size_hint_y=None, height=dp(42))
-        save_btn = RoundedButton(text="Save Preset", bg_color=MUTED_BTN, font_size="13sp")
+        save_btn = RoundedButton(
+            text=f"{iconfonts.icon('ti-device-floppy', size=14)}  Save Preset",
+            bg_color=MUTED_BTN,
+            font_size="13sp",
+        )
         save_btn.bind(on_release=lambda *_: self.save_custom_preset())
-        apply_btn = RoundedButton(text="Apply DNS", bg_color=ACCENT_COLOR, font_size="14sp")
+        apply_btn = RoundedButton(
+            text=f"{iconfonts.icon('ti-check', size=15)}  Apply DNS",
+            bg_color=ACCENT_COLOR,
+            font_size="14sp",
+        )
         apply_btn.bind(on_release=lambda *_: self.apply_current_inputs())
         btn_row.add_widget(save_btn)
         btn_row.add_widget(apply_btn)
         right_col.add_widget(btn_row)
 
         reset_btn = RoundedButton(
-            text="Reset to Automatic (DHCP)",
+            text=f"{iconfonts.icon('ti-rotate-2', size=14)}  Reset to Automatic (DHCP)",
             bg_color=DANGER_COLOR,
             size_hint_y=None,
             height=dp(42),
@@ -373,7 +522,7 @@ class DNSChangerRoot(BoxLayout):
         right_col.add_widget(reset_btn)
 
         flush_btn = RoundedButton(
-            text="Flush DNS Cache",
+            text=f"{iconfonts.icon('ti-bolt', size=14)}  Flush DNS Cache",
             bg_color=MUTED_BTN,
             size_hint_y=None,
             height=dp(38),
@@ -387,24 +536,25 @@ class DNSChangerRoot(BoxLayout):
 
         self.add_widget(body)
 
-    def _build_footer(self) -> None:
-        footer = BoxLayout(
-            orientation="horizontal",
-            size_hint_y=None,
-            height=dp(36),
-            padding=[dp(12), dp(4)],
-        )
-        _apply_card_bg(footer, CARD_COLOR, radius=8)
-        self.status_label = Label(
-            text="Ready.",
-            font_size="13sp",
-            color=TEXT_SECONDARY,
-            halign="left",
-            valign="middle",
-        )
-        self.status_label.bind(size=lambda inst, sz: setattr(inst, "text_size", (sz[0], None)))
-        footer.add_widget(self.status_label)
-        self.add_widget(footer)
+    # Bottom status bar temporarily commented out; uncomment to restore in future:
+    # def _build_footer(self) -> None:
+    #     footer = BoxLayout(
+    #         orientation="horizontal",
+    #         size_hint_y=None,
+    #         height=dp(36),
+    #         padding=[dp(12), dp(4)],
+    #     )
+    #     _apply_card_bg(footer, CARD_COLOR, radius=8)
+    #     self.status_label = Label(
+    #         text="Ready.",
+    #         font_size="13sp",
+    #         color=TEXT_SECONDARY,
+    #         halign="left",
+    #         valign="middle",
+    #     )
+    #     self.status_label.bind(size=lambda inst, sz: setattr(inst, "text_size", (sz[0], None)))
+    #     footer.add_widget(self.status_label)
+    #     self.add_widget(footer)
 
     @staticmethod
     def _make_input(hint: str) -> TextInput:
@@ -441,18 +591,86 @@ class DNSChangerRoot(BoxLayout):
         return box
 
     def set_status(self, message: str, color: tuple[float, float, float, float] = TEXT_SECONDARY) -> None:
-        self.status_label.text = message
-        self.status_label.color = color
+        if hasattr(self, "status_label"):
+            self.status_label.text = message
+            self.status_label.color = color
+
+    def set_sort_mode(self, mode: str) -> None:
+        self._sort_mode = mode
+        if mode == "name_desc":
+            self.sort_name_btn.text = f"{iconfonts.icon('ti-sort-descending-letters', size=14)}  Name"
+        else:
+            self.sort_name_btn.text = f"{iconfonts.icon('ti-sort-ascending-letters', size=14)}  Name"
+
+        if mode == "latency_desc":
+            self.sort_latency_btn.text = f"{iconfonts.icon('ti-sort-descending', size=14)}  Ping"
+        else:
+            self.sort_latency_btn.text = f"{iconfonts.icon('ti-sort-ascending', size=14)}  Ping"
+
+        self.refresh_presets()
+
+    def toggle_name_sort(self) -> None:
+        next_mode = "name_desc" if self._sort_mode == "name_asc" else "name_asc"
+        self.set_sort_mode(next_mode)
+
+    def toggle_latency_sort(self) -> None:
+        next_mode = "latency_desc" if self._sort_mode == "latency_asc" else "latency_asc"
+        self.set_sort_mode(next_mode)
+
+    def _sorted_presets(self) -> list[DNSPreset]:
+        presets = list(self.store.all_presets())
+        if self._sort_mode == "name_asc":
+            ordered = sorted(presets, key=lambda p: p.name.lower())
+        elif self._sort_mode == "name_desc":
+            ordered = sorted(presets, key=lambda p: p.name.lower(), reverse=True)
+        elif self._sort_mode == "latency_asc":
+            ordered = sorted(
+                presets,
+                key=lambda p: (
+                    self._latencies.get(p.name) is None,
+                    self._latencies.get(p.name) if self._latencies.get(p.name) is not None else float("inf"),
+                    p.name.lower(),
+                ),
+            )
+        elif self._sort_mode == "latency_desc":
+            ordered = sorted(
+                presets,
+                key=lambda p: (
+                    self._latencies.get(p.name) is None,
+                    -(self._latencies.get(p.name) or 0.0),
+                    p.name.lower(),
+                ),
+            )
+        else:
+            ordered = presets
+
+        pinned_group = [p for p in ordered if self.store.is_pinned(p.name)]
+        unpinned_group = [p for p in ordered if not self.store.is_pinned(p.name)]
+        return pinned_group + unpinned_group
+
+    def toggle_pin_preset(self, preset: DNSPreset) -> None:
+        is_now_pinned = self.store.toggle_pin(preset.name)
+        self.refresh_presets()
+        state = "Pinned" if is_now_pinned else "Unpinned"
+        self.set_status(f"{state} preset '{preset.name}'.", WARN_COLOR if is_now_pinned else TEXT_SECONDARY)
 
     def refresh_presets(self) -> None:
+        for row in self._rows.values():
+            row.cleanup()
         self.preset_container.clear_widgets()
         self._rows.clear()
-        for preset in self.store.all_presets():
+        for preset in self._sorted_presets():
             row = PresetRow(
                 preset=preset,
                 on_select=self.select_preset,
                 on_delete=self.delete_custom_preset,
+                on_pin=self.toggle_pin_preset,
+                pinned=self.store.is_pinned(preset.name),
             )
+            if self.selected_preset and preset.name == self.selected_preset.name:
+                row.set_selected(True)
+            if preset.name in self._latencies:
+                row.set_latency(self._latencies[preset.name])
             self._rows[preset.name] = row
             self.preset_container.add_widget(row)
 
@@ -568,6 +786,7 @@ class DNSChangerRoot(BoxLayout):
         threading.Thread(target=_worker, daemon=True).start()
 
     def _update_row_latency(self, name: str, latency: Optional[float]) -> None:
+        self._latencies[name] = latency
         row = self._rows.get(name)
         if row is not None:
             row.set_latency(latency)
@@ -588,7 +807,7 @@ class DNSChangerApp(App):
         self.store = store or PresetStore()
 
     def build(self) -> DNSChangerRoot:
-        Window.size = (940, 640)
-        Window.minimum_width = 760
-        Window.minimum_height = 520
+        Window.size = (1060, 700)
+        Window.minimum_width = 770
+        Window.minimum_height = 550
         return DNSChangerRoot(backend=self.backend, store=self.store)

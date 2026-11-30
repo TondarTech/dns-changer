@@ -114,7 +114,9 @@ class PresetStore:
         self.config_path = config_path or (
             Path.home() / ".config" / "dns-changer" / "presets.json"
         )
+        self.pins_path = self.config_path.with_name("pins.json")
         self._custom_presets: List[DNSPreset] = self._load_custom()
+        self._pinned_names: List[str] = self._load_pins()
 
     def _load_custom(self) -> List[DNSPreset]:
         if not self.config_path.exists():
@@ -156,6 +158,40 @@ class PresetStore:
             json.dumps(payload, indent=2), encoding="utf-8"
         )
 
+    def _load_pins(self) -> List[str]:
+        if not self.pins_path.exists():
+            return []
+        try:
+            raw = json.loads(self.pins_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return []
+        if not isinstance(raw, list):
+            return []
+        return [str(item).strip().lower() for item in raw if str(item).strip()]
+
+    def _save_pins(self) -> None:
+        self.pins_path.parent.mkdir(parents=True, exist_ok=True)
+        self.pins_path.write_text(
+            json.dumps(self._pinned_names, indent=2), encoding="utf-8"
+        )
+
+    def is_pinned(self, name: str) -> bool:
+        """Return True if the preset is pinned."""
+        return name.strip().lower() in self._pinned_names
+
+    def toggle_pin(self, name: str) -> bool:
+        """Toggle pinned state for a preset and persist. Returns new pinned state."""
+        key = name.strip().lower()
+        if not key:
+            return False
+        if key in self._pinned_names:
+            self._pinned_names = [n for n in self._pinned_names if n != key]
+            self._save_pins()
+            return False
+        self._pinned_names.append(key)
+        self._save_pins()
+        return True
+
     def all_presets(self) -> List[DNSPreset]:
         """Return built-in presets followed by custom presets."""
         return [*BUILTIN_PRESETS, *self._custom_presets]
@@ -189,11 +225,15 @@ class PresetStore:
 
     def remove_custom(self, name: str) -> bool:
         """Delete a custom preset by name. Returns True if removed."""
+        key = name.strip().lower()
         before = len(self._custom_presets)
         self._custom_presets = [
-            p for p in self._custom_presets if p.name.lower() != name.strip().lower()
+            p for p in self._custom_presets if p.name.lower() != key
         ]
         if len(self._custom_presets) == before:
             return False
         self._save_custom()
+        if key in self._pinned_names:
+            self._pinned_names = [n for n in self._pinned_names if n != key]
+            self._save_pins()
         return True
