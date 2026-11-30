@@ -54,3 +54,25 @@ def test_preset_store_prevents_overwriting_builtin(tmp_path: Path) -> None:
     store = PresetStore(config_path=tmp_path / "presets.json")
     with pytest.raises(ValueError, match="built-in"):
         store.add_custom("Cloudflare", "8.8.8.8")
+
+
+def test_preset_store_pin_persistence_and_cleanup(tmp_path: Path) -> None:
+    cfg = tmp_path / "presets.json"
+    store = PresetStore(config_path=cfg)
+    assert store.is_pinned("Cloudflare") is False
+
+    assert store.toggle_pin("Cloudflare") is True
+    assert store.is_pinned("cloudflare") is True
+
+    store.add_custom("Work DNS", "10.0.0.53")
+    assert store.toggle_pin("Work DNS") is True
+
+    reloaded = PresetStore(config_path=cfg)
+    assert reloaded.is_pinned("Cloudflare") is True
+    assert reloaded.is_pinned("Work DNS") is True
+
+    assert reloaded.toggle_pin("Cloudflare") is False
+    assert reloaded.is_pinned("Cloudflare") is False
+
+    assert reloaded.remove_custom("Work DNS") is True
+    assert reloaded.is_pinned("Work DNS") is False
