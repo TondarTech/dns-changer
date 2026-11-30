@@ -1,0 +1,86 @@
+name: Build Cross-Platform Releases
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build:
+    name: Build (${{ matrix.os_name }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os_name: linux
+            runner: ubuntu-latest
+            artifact_path: dist/dns-changer
+            artifact_name: dns-changer-linux
+          - os_name: windows
+            runner: windows-latest
+            artifact_path: dist/dns-changer.exe
+            artifact_name: dns-changer-windows
+          - os_name: macos
+            runner: macos-latest
+            artifact_path: dist/DNS-Changer-macOS.zip
+            artifact_name: dns-changer-macos
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Linux system dependencies for Kivy
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libsdl2-dev libsdl2-image-dev libsdl2-mixer-dev libsdl2-ttf-dev \
+            libgl1-mesa-dev libgles2-mesa-dev
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest pyinstaller
+
+      - name: Run tests
+        run: pytest -v
+
+      - name: Build binary with PyInstaller
+        run: pyinstaller --noconfirm dns_changer.spec
+
+      - name: Package macOS .app bundle
+        if: runner.os == 'macOS'
+        run: ditto -c -k --keepParent "dist/DNS Changer.app" "dist/DNS-Changer-macOS.zip"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.artifact_path }}
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/dns-changer-linux/dns-changer
+            artifacts/dns-changer-windows/dns-changer.exe
+            artifacts/dns-changer-macos/DNS-Changer-macOS.zip

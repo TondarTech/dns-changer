@@ -1,0 +1,86 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""Cross-platform PyInstaller spec for TondarTech DNS Changer."""
+
+import sys
+from kivy.tools.packaging.pyinstaller_hooks import (
+    get_deps_minimal,
+    hookspath,
+    runtime_hooks,
+)
+
+block_cipher = None
+
+datas = [
+    ("dns_changer/assets/fonts/tabler-icons.ttf", "dns_changer/assets/fonts"),
+    ("dns_changer/assets/fonts/tabler-icons.fontd", "dns_changer/assets/fonts"),
+]
+
+# Keep Kivy's minimal dependencies (drops unused audio/video/camera providers).
+kivy_deps_kwargs = get_deps_minimal(video=None, audio=None, camera=None)
+
+win_trees = []
+if sys.platform == "win32":
+    try:
+        from kivy_deps import glew, sdl2
+
+        win_trees = [Tree(p) for p in (sdl2.dep_bins + glew.dep_bins)]
+    except ImportError:
+        pass
+
+a = Analysis(
+    ["main.py"],
+    pathex=[],
+    datas=datas,
+    hookspath=hookspath(),
+    hooksconfig={},
+    runtime_hooks=runtime_hooks(),
+    noarchive=False,
+    **kivy_deps_kwargs,
+)
+
+pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
+
+if sys.platform == "darwin":
+    exe = EXE(
+        pyz,
+        a.scripts,
+        [],
+        exclude_binaries=True,
+        name="DNS Changer",
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=False,
+        console=False,
+    )
+    coll = COLLECT(
+        exe,
+        a.binaries,
+        a.zipfiles,
+        a.datas,
+        strip=False,
+        upx=False,
+        name="DNS Changer",
+    )
+    app = BUNDLE(
+        coll,
+        name="DNS Changer.app",
+        icon=None,
+        bundle_identifier="tech.tondar.dns-changer",
+    )
+else:
+    exe = EXE(
+        pyz,
+        a.scripts,
+        a.binaries,
+        a.zipfiles,
+        a.datas,
+        *win_trees,
+        name="dns-changer",
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=True,
+        console=False,
+        uac_admin=(sys.platform == "win32"),
+    )
