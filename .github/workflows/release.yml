@@ -23,7 +23,7 @@ jobs:
             artifact_path: dist/dns-changer.exe
             artifact_name: dns-changer-windows
           - os_name: macos
-            runner: macos-latest
+            runner: macos-15-intel
             artifact_path: dist/DNS-Changer-macOS.zip
             artifact_name: dns-changer-macos
 
