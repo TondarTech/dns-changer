@@ -8,12 +8,14 @@ from typing import Callable, Dict, List, Optional
 
 from kivy.app import App
 from kivy.clock import Clock
+from kivy.core.text import LabelBase
 from kivy.core.window import Window
 from kivy.graphics import Color, Line, PopMatrix, PushMatrix, Rotate, RoundedRectangle
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
 from kivy.uix.dropdown import DropDown
+from kivy.uix.image import Image
 from kivy.uix.label import Label
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.textinput import TextInput
@@ -23,12 +25,23 @@ from dns_changer.backend import DNSBackend, NetworkConnection, NetworkStatus, me
 from dns_changer.presets import DNSPreset, PresetStore, validate_dns_pair
 
 
-_FONTS_DIR = Path(__file__).resolve().parent / "assets" / "fonts"
+_ASSETS_DIR = Path(__file__).resolve().parent / "assets"
+_FONTS_DIR = _ASSETS_DIR / "fonts"
+_ICONS_DIR = _ASSETS_DIR / "icons"
 iconfonts.register(
     "tabler",
     _FONTS_DIR / "tabler-icons.ttf",
     _FONTS_DIR / "tabler-icons.fontd",
 )
+_ESTEDAD_FONT = _FONTS_DIR / "Estedad-VariableFont_wght.ttf"
+if _ESTEDAD_FONT.exists():
+    # Override Kivy's default "Roboto" font so every widget uses Estedad.
+    for _font_alias in ("Roboto", "Estedad"):
+        LabelBase.register(
+            name=_font_alias,
+            fn_regular=str(_ESTEDAD_FONT),
+            fn_bold=str(_ESTEDAD_FONT),
+        )
 
 
 # Color palette (modern dark theme)
@@ -603,23 +616,35 @@ class DNSChangerRoot(BoxLayout):
         )
         _apply_card_bg(header, CARD_COLOR, radius=12)
 
-        title = Label(
-            text=f"{iconfonts.icon('ti-shield-check', size=20, color='338ff5')}  TondarTech DNS Changer",
+        brand_box = BoxLayout(
+            orientation="horizontal",
+            size_hint_x=0.36,
+            spacing=dp(10),
+        )
+        brand_icon = Image(
+            source=str(_ICONS_DIR / "icon.png"),
+            fit_mode="contain",
+            size_hint=(None, 1),
+            width=dp(48),
+        )
+        brand_title = Label(
+            text=(
+                "[size=20sp][b][color=f2f5fa]TondarTech[/color][/b][/size]\n"
+                "[size=12sp][b][color=1cc8ff]DNS[/color] [color=a6b3c7]CHANGER[/color][/b][/size]"
+            ),
             markup=True,
-            font_size="18sp",
-            bold=True,
+            line_height=1.0,
             color=TEXT_PRIMARY,
-            size_hint_x=0.35,
             halign="left",
             valign="middle",
-            shorten=True,
-            shorten_from="right",
         )
-        title.bind(size=lambda inst, sz: setattr(inst, "text_size", (sz[0], None)))
-        header.add_widget(title)
+        brand_title.bind(size=lambda inst, sz: setattr(inst, "text_size", (sz[0], None)))
+        brand_box.add_widget(brand_icon)
+        brand_box.add_widget(brand_title)
+        header.add_widget(brand_box)
 
         self.network_combo = NetworkComboBox(on_select=self._on_network_selected)
-        self.network_combo.size_hint_x = 0.32
+        self.network_combo.size_hint_x = 0.31
         self.network_combo.height = dp(38)
         self.network_combo.pos_hint = {"center_y": 0.5}
         header.add_widget(self.network_combo)
@@ -823,12 +848,12 @@ class DNSChangerRoot(BoxLayout):
 
     @staticmethod
     def _make_input(hint: str) -> TextInput:
-        return TextInput(
+        ti = TextInput(
             hint_text=hint,
             multiline=False,
             size_hint_y=None,
             height=dp(38),
-            padding=[dp(10), dp(9)],
+            padding=[dp(10), dp(7), dp(10), dp(7)],
             background_normal="",
             background_active="",
             background_color=(0.10, 0.12, 0.16, 1),
@@ -837,6 +862,14 @@ class DNSChangerRoot(BoxLayout):
             cursor_color=ACCENT_COLOR,
             font_size="14sp",
         )
+
+        def _sync_padding(*_args: object) -> None:
+            pad_y = max(dp(4), (ti.height - ti.line_height) / 2.0)
+            ti.padding = [dp(10), pad_y, dp(10), pad_y]
+            ti.scroll_y = 0
+
+        ti.bind(height=_sync_padding, line_height=_sync_padding)
+        return ti
 
     @staticmethod
     def _labeled_field(label_text: str, field: TextInput) -> BoxLayout:
@@ -1103,11 +1136,14 @@ class DNSChangerApp(App):
     ) -> None:
         super().__init__(**kwargs)
         self.title = "TondarTech DNS Changer"
+        icon_path = _ICONS_DIR / "icon.png"
+        if icon_path.exists():
+            self.icon = str(icon_path)
         self.backend = backend or DNSBackend()
         self.store = store or PresetStore()
 
     def build(self) -> DNSChangerRoot:
         Window.size = (1060, 700)
-        Window.minimum_width = 770
+        Window.minimum_width = 775
         Window.minimum_height = 550
         return DNSChangerRoot(backend=self.backend, store=self.store)

@@ -17,6 +17,10 @@ block_cipher = None
 datas = [
     ("dns_changer/assets/fonts/tabler-icons.ttf", "dns_changer/assets/fonts"),
     ("dns_changer/assets/fonts/tabler-icons.fontd", "dns_changer/assets/fonts"),
+    ("dns_changer/assets/fonts/Estedad-VariableFont_wght.ttf", "dns_changer/assets/fonts"),
+    ("dns_changer/assets/icons/icon.png", "dns_changer/assets/icons"),
+    ("dns_changer/assets/icons/logo.png", "dns_changer/assets/icons"),
+    ("dns_changer/assets/icons/icon.ico", "dns_changer/assets/icons"),
 ]
 
 # Keep Kivy's minimal dependencies and specify desktop providers directly so
@@ -94,5 +98,6 @@ else:
         strip=False,
         upx=True,
         console=False,
+        icon="dns_changer/assets/icons/icon.ico" if sys.platform == "win32" else None,
         uac_admin=(sys.platform == "win32"),
     )
