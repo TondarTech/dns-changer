@@ -4,7 +4,7 @@ import socket
 import subprocess
 from typing import List, Sequence
 
-from dns_changer.backend import DNSBackend, measure_dns_latency
+from dns_changer.backend import DNSBackend, NetworkConnection, measure_dns_latency
 
 
 def _proc(returncode: int = 0, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess:
@@ -123,3 +123,88 @@ def test_measure_dns_latency_success_and_timeout(monkeypatch) -> None:
 
     monkeypatch.setattr(socket, "socket", lambda *_args: FakeSocket(None))
     assert measure_dns_latency("1.1.1.1") is None
+
+
+def test_linux_list_connections_returns_all_with_active_indicator(monkeypatch) -> None:
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
+
+    def fake_runner(cmd: Sequence[str]) -> subprocess.CompletedProcess:
+        if cmd == ["nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"]:
+            return _proc(
+                stdout=(
+                    "wlo1:wifi:connected:OfficeWifi\n"
+                    "eno1:ethernet:disconnected:\n"
+                    "br-04acda6fa3f4:bridge:connected (externally):br-04acda6fa3f4\n"
+                    "lo:loopback:connected (externally):lo\n"
+                    "veth123:ethernet:unmanaged:\n"
+                )
+            )
+        if cmd == ["nmcli", "-t", "-f", "NAME,TYPE", "connection", "show"]:
+            return _proc(
+                stdout=(
+                    "OfficeWifi:802-11-wireless\n"
+                    "OldWifi:802-11-wireless\n"
+                    "Wired connection 1:802-3-ethernet\n"
+                )
+            )
+        raise AssertionError(f"Unexpected command: {cmd}")
+
+    backend = DNSBackend(runner=fake_runner, system_name="Linux")
+    conns = backend.list_connections()
+
+    assert conns == [
+        NetworkConnection(name="OfficeWifi", device="wlo1", connection_type="wifi", is_active=True),
+        NetworkConnection(name="Wired connection 1", device="eno1", connection_type="ethernet", is_active=False),
+    ]
+
+
+def test_linux_get_status_for_specific_inactive_connection(monkeypatch) -> None:
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
+
+    def fake_runner(cmd: Sequence[str]) -> subprocess.CompletedProcess:
+        assert "show" in cmd and "HomeWifi" in cmd
+        return _proc(
+            stdout=(
+                "connection.type:802-11-wireless\n"
+                "ipv4.dns:\n"
+                "ipv4.ignore-auto-dns:no\n"
+            )
+        )
+
+    backend = DNSBackend(runner=fake_runner, system_name="Linux")
+    status = backend.get_status(connection_name="HomeWifi")
+
+    assert status.connection_name == "HomeWifi"
+    assert status.connection_type == "802-11-wireless"
+    assert status.active_dns == []
+    assert status.is_custom_dns is False
+
+
+def test_macos_and_windows_list_connections() -> None:
+    def mac_runner(cmd: Sequence[str]) -> subprocess.CompletedProcess:
+        if cmd == ["networksetup", "-listallnetworkservices"]:
+            return _proc(stdout="An asterisk (*) denotes that a network service is disabled.\nWi-Fi\n*Bluetooth\nUSB 10/100 LAN\n")
+        return _proc(returncode=1)
+
+    mac_backend = DNSBackend(runner=mac_runner, system_name="Darwin")
+    mac_conns = mac_backend.list_connections()
+    assert [c.name for c in mac_conns] == ["Wi-Fi", "USB 10/100 LAN"]
+    assert mac_conns[0].is_active is True
+    assert mac_conns[1].is_active is False
+
+    def win_runner(_cmd: Sequence[str]) -> subprocess.CompletedProcess:
+        return _proc(
+            stdout=(
+                "Admin State    State          Type             Interface Name\n"
+                "-------------------------------------------------------------------------\n"
+                "Enabled        Disconnected   Dedicated        Ethernet\n"
+                "Enabled        Connected      Dedicated        Wi-Fi\n"
+            )
+        )
+
+    win_backend = DNSBackend(runner=win_runner, system_name="Windows")
+    win_conns = win_backend.list_connections()
+    assert win_conns == [
+        NetworkConnection(name="Wi-Fi", device="", connection_type="Dedicated", is_active=True),
+        NetworkConnection(name="Ethernet", device="", connection_type="Dedicated", is_active=False),
+    ]

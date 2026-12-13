@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Callable, Dict, List, Optional
 
 from kivy.app import App
 from kivy.clock import Clock
@@ -13,12 +13,13 @@ from kivy.graphics import Color, Line, PopMatrix, PushMatrix, Rotate, RoundedRec
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
+from kivy.uix.dropdown import DropDown
 from kivy.uix.label import Label
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.textinput import TextInput
 
 from dns_changer import iconfonts
-from dns_changer.backend import DNSBackend, NetworkStatus, measure_dns_latency
+from dns_changer.backend import DNSBackend, NetworkConnection, NetworkStatus, measure_dns_latency
 from dns_changer.presets import DNSPreset, PresetStore, validate_dns_pair
 
 
@@ -120,6 +121,272 @@ class IconButton(Button):
     def _sync_origin(self, *_args: object) -> None:
         self._rot.origin = self.center
         self.text_size = self.size
+
+
+class NetworkComboItem(BoxLayout):
+    """Single row inside the network selector dropdown."""
+
+    def __init__(
+        self,
+        connection: NetworkConnection,
+        selected: bool,
+        on_pick: Callable[[NetworkConnection], None],
+    ) -> None:
+        super().__init__(
+            orientation="horizontal",
+            size_hint_y=None,
+            height=dp(38),
+            padding=[dp(12), dp(4)],
+            spacing=dp(8),
+        )
+        self.connection = connection
+        self._selected = selected
+        self._hovered = False
+        self._on_pick = on_pick
+
+        _apply_card_bg(self, CARD_SELECTED if selected else (0.12, 0.14, 0.19, 1), radius=6)
+        Window.bind(mouse_pos=self._on_mouse_pos)
+
+        dot_color = "2ebd73" if connection.is_active else "59637a"
+        dot_label = Label(
+            text=iconfonts.icon("ti-circle-filled", size=10, color=dot_color),
+            markup=True,
+            size_hint_x=None,
+            width=dp(16),
+            halign="center",
+            valign="middle",
+        )
+        dot_label.bind(size=lambda inst, sz: setattr(inst, "text_size", sz))
+        self.add_widget(dot_label)
+
+        name_label = Label(
+            text=connection.name,
+            font_size="13sp",
+            bold=connection.is_active,
+            color=TEXT_PRIMARY if connection.is_active else TEXT_SECONDARY,
+            halign="left",
+            valign="middle",
+            shorten=True,
+            shorten_from="right",
+        )
+        name_label.bind(size=lambda inst, sz: setattr(inst, "text_size", (sz[0], None)))
+        self.add_widget(name_label)
+
+        if connection.is_active:
+            active_tag = Label(
+                text="Active",
+                font_size="11sp",
+                bold=True,
+                color=SUCCESS_COLOR,
+                size_hint_x=None,
+                width=dp(48),
+                halign="right",
+                valign="middle",
+            )
+            active_tag.bind(size=lambda inst, sz: setattr(inst, "text_size", sz))
+            self.add_widget(active_tag)
+
+    def cleanup(self) -> None:
+        Window.unbind(mouse_pos=self._on_mouse_pos)
+
+    def _on_mouse_pos(self, _window: object, pos: tuple[float, float]) -> None:
+        if not self.get_parent_window():
+            return
+        local_pos = self.to_widget(*pos)
+        hovered = self.collide_point(*local_pos)
+        if hovered != self._hovered:
+            self._hovered = hovered
+            if self._selected:
+                self._bg_color_inst.rgba = CARD_SELECTED
+            elif hovered:
+                self._bg_color_inst.rgba = CARD_HOVER
+            else:
+                self._bg_color_inst.rgba = (0.12, 0.14, 0.19, 1)
+
+    def on_touch_down(self, touch: object) -> bool:
+        if self.collide_point(*touch.pos) and getattr(touch, "button", "left") == "left":
+            self._on_pick(self.connection)
+            return True
+        return super().on_touch_down(touch)
+
+
+class NetworkComboBox(BoxLayout):
+    """Dark-themed combobox listing all device networks with an active indicator."""
+
+    def __init__(self, on_select: Callable[[NetworkConnection], None]) -> None:
+        super().__init__(
+            orientation="horizontal",
+            size_hint_y=None,
+            height=dp(36),
+            padding=[dp(10), dp(4)],
+            spacing=dp(8),
+        )
+        self._on_select = on_select
+        self._connections: List[NetworkConnection] = []
+        self._items: List[NetworkComboItem] = []
+        self.selected: Optional[NetworkConnection] = None
+        self._hovered = False
+        self._is_open = False
+
+        _apply_card_bg(self, (0.10, 0.12, 0.16, 1), radius=8)
+        with self.canvas.after:
+            self._border_color = Color(*BORDER_DEFAULT)
+            self._border_line = Line(
+                rounded_rectangle=(self.x, self.y, self.width, self.height, dp(8)),
+                width=1.0,
+            )
+        self.bind(pos=self._sync_border, size=self._sync_border)
+        Window.bind(mouse_pos=self._on_mouse_pos)
+
+        self._indicator_label = Label(
+            text=iconfonts.icon("ti-network", size=14, color="a6b3c7"),
+            markup=True,
+            size_hint_x=None,
+            width=dp(18),
+            halign="center",
+            valign="middle",
+        )
+        self._indicator_label.bind(size=lambda inst, sz: setattr(inst, "text_size", sz))
+        self.add_widget(self._indicator_label)
+
+        self._text_label = Label(
+            text="Loading networks...",
+            font_size="13sp",
+            color=TEXT_SECONDARY,
+            halign="left",
+            valign="middle",
+            shorten=True,
+            shorten_from="right",
+        )
+        self._text_label.bind(size=lambda inst, sz: setattr(inst, "text_size", (sz[0], None)))
+        self.add_widget(self._text_label)
+
+        self._chevron_label = Label(
+            text=iconfonts.icon("ti-chevron-down", size=15, color="a6b3c7"),
+            markup=True,
+            size_hint_x=None,
+            width=dp(20),
+            halign="center",
+            valign="middle",
+        )
+        self._chevron_label.bind(size=lambda inst, sz: setattr(inst, "text_size", sz))
+        self.add_widget(self._chevron_label)
+
+        self._dropdown = DropDown(max_height=dp(260), auto_width=False)
+        _apply_card_bg(self._dropdown.container, (0.12, 0.14, 0.19, 1), radius=8)
+        self._dropdown.container.padding = [dp(4), dp(4)]
+        self._dropdown.container.spacing = dp(2)
+        self._dropdown.bind(on_dismiss=self._on_dropdown_dismiss)
+
+    def _sync_border(self, *_args: object) -> None:
+        self._border_line.rounded_rectangle = (
+            self.x,
+            self.y,
+            self.width,
+            self.height,
+            dp(8),
+        )
+
+    def _refresh_border(self) -> None:
+        if self._is_open:
+            self._border_color.rgba = BORDER_SELECTED
+            self._border_line.width = 1.4
+        elif self._hovered:
+            self._border_color.rgba = BORDER_HOVER
+            self._border_line.width = 1.2
+        else:
+            self._border_color.rgba = BORDER_DEFAULT
+            self._border_line.width = 1.0
+
+    def _on_mouse_pos(self, _window: object, pos: tuple[float, float]) -> None:
+        if not self.get_parent_window():
+            return
+        local_pos = self.to_widget(*pos)
+        hovered = self.collide_point(*local_pos)
+        if hovered != self._hovered:
+            self._hovered = hovered
+            self._refresh_border()
+
+    def set_connections(self, connections: List[NetworkConnection]) -> None:
+        self._connections = list(connections)
+        if self.selected is not None:
+            match = next((c for c in self._connections if c.name == self.selected.name), None)
+            self.selected = match
+        self._update_trigger_display()
+        self._rebuild_dropdown_items()
+
+    def select_connection(self, connection: Optional[NetworkConnection]) -> None:
+        self.selected = connection
+        self._update_trigger_display()
+        self._rebuild_dropdown_items()
+
+    def _update_trigger_display(self) -> None:
+        if self.selected is None:
+            self._indicator_label.text = iconfonts.icon("ti-network", size=14, color="a6b3c7")
+            self._text_label.text = (
+                "Select a network..." if self._connections else "No networks found"
+            )
+            self._text_label.color = TEXT_SECONDARY
+            self._text_label.bold = False
+        else:
+            dot_color = "2ebd73" if self.selected.is_active else "59637a"
+            self._indicator_label.text = iconfonts.icon("ti-circle-filled", size=10, color=dot_color)
+            suffix = f" ({self.selected.device})" if self.selected.device else ""
+            self._text_label.text = f"{self.selected.name}{suffix}"
+            self._text_label.color = TEXT_PRIMARY
+            self._text_label.bold = True
+
+    def _rebuild_dropdown_items(self) -> None:
+        for item in self._items:
+            item.cleanup()
+        self._items.clear()
+        self._dropdown.clear_widgets()
+
+        if not self._connections:
+            empty_lbl = Label(
+                text="No networks available",
+                font_size="13sp",
+                color=TEXT_SECONDARY,
+                size_hint_y=None,
+                height=dp(36),
+            )
+            self._dropdown.add_widget(empty_lbl)
+            return
+
+        for conn in self._connections:
+            is_selected = self.selected is not None and self.selected.name == conn.name
+            item = NetworkComboItem(
+                connection=conn,
+                selected=is_selected,
+                on_pick=self._handle_pick,
+            )
+            self._items.append(item)
+            self._dropdown.add_widget(item)
+
+    def _handle_pick(self, conn: NetworkConnection) -> None:
+        self.selected = conn
+        self._update_trigger_display()
+        self._rebuild_dropdown_items()
+        self._dropdown.dismiss()
+        self._on_select(conn)
+
+    def _on_dropdown_dismiss(self, *_args: object) -> None:
+        self._is_open = False
+        self._chevron_label.text = iconfonts.icon("ti-chevron-down", size=15, color="a6b3c7")
+        self._refresh_border()
+
+    def on_touch_down(self, touch: object) -> bool:
+        if self.collide_point(*touch.pos) and getattr(touch, "button", "left") == "left":
+            if self._is_open:
+                self._dropdown.dismiss()
+            else:
+                self._is_open = True
+                self._chevron_label.text = iconfonts.icon("ti-chevron-up", size=15, color="338ff5")
+                self._refresh_border()
+                self._dropdown.width = max(self.width, dp(280))
+                self._dropdown.open(self)
+            return True
+        return super().on_touch_down(touch)
 
 
 class PresetRow(BoxLayout):
@@ -310,6 +577,7 @@ class DNSChangerRoot(BoxLayout):
         self.backend = backend
         self.store = store
         self.selected_preset: Optional[DNSPreset] = None
+        self.selected_connection: Optional[NetworkConnection] = None
         self._rows: Dict[str, PresetRow] = {}
         self._latencies: Dict[str, Optional[float]] = {}
         self._sort_mode: str = "default"
@@ -323,7 +591,7 @@ class DNSChangerRoot(BoxLayout):
         # self._build_footer()
 
         self.refresh_presets()
-        self.refresh_status()
+        self.refresh_networks()
 
     def _build_header(self) -> None:
         header = BoxLayout(
@@ -335,31 +603,28 @@ class DNSChangerRoot(BoxLayout):
         )
         _apply_card_bg(header, CARD_COLOR, radius=12)
 
-        left = BoxLayout(orientation="vertical", spacing=dp(2))
         title = Label(
-            text=f"{iconfonts.icon('ti-shield-check', size=21, color='338ff5')}  TondarTech DNS Changer",
+            text=f"{iconfonts.icon('ti-shield-check', size=20, color='338ff5')}  TondarTech DNS Changer",
             markup=True,
-            font_size="20sp",
+            font_size="18sp",
             bold=True,
             color=TEXT_PRIMARY,
+            size_hint_x=0.35,
             halign="left",
-            valign="bottom",
+            valign="middle",
+            shorten=True,
+            shorten_from="right",
         )
         title.bind(size=lambda inst, sz: setattr(inst, "text_size", (sz[0], None)))
+        header.add_widget(title)
 
-        self.conn_label = Label(
-            text="Detecting active network...",
-            font_size="13sp",
-            color=TEXT_SECONDARY,
-            halign="left",
-            valign="top",
-        )
-        self.conn_label.bind(size=lambda inst, sz: setattr(inst, "text_size", (sz[0], None)))
-        left.add_widget(title)
-        left.add_widget(self.conn_label)
-        header.add_widget(left)
+        self.network_combo = NetworkComboBox(on_select=self._on_network_selected)
+        self.network_combo.size_hint_x = 0.32
+        self.network_combo.height = dp(38)
+        self.network_combo.pos_hint = {"center_y": 0.5}
+        header.add_widget(self.network_combo)
 
-        right = BoxLayout(orientation="vertical", size_hint_x=0.45, spacing=dp(2))
+        right = BoxLayout(orientation="vertical", size_hint_x=0.33, spacing=dp(2))
         self.dns_badge = Label(
             text="DNS: --",
             font_size="14sp",
@@ -371,7 +636,7 @@ class DNSChangerRoot(BoxLayout):
         self.dns_badge.bind(size=lambda inst, sz: setattr(inst, "text_size", (sz[0], None)))
 
         self.mode_badge = Label(
-            text="Mode: --",
+            text="Select a network",
             font_size="12sp",
             color=TEXT_SECONDARY,
             halign="right",
@@ -390,7 +655,7 @@ class DNSChangerRoot(BoxLayout):
             pos_hint={"center_y": 0.5},
             font_size="13sp",
         )
-        refresh_btn.bind(on_release=lambda *_: self.refresh_status())
+        refresh_btn.bind(on_release=lambda *_: self.refresh_networks())
         header.add_widget(refresh_btn)
 
         self.add_widget(header)
@@ -724,13 +989,39 @@ class DNSChangerRoot(BoxLayout):
         else:
             on_done(payload)
 
+    def refresh_networks(self) -> None:
+        self.set_status("Loading networks...")
+        self._run_async(self.backend.list_connections, self._on_networks_loaded)
+
+    def _on_networks_loaded(self, connections: List[NetworkConnection]) -> None:
+        self.network_combo.set_connections(connections)
+        self.selected_connection = self.network_combo.selected
+        if self.selected_connection is None and connections:
+            first_active = next((c for c in connections if c.is_active), None)
+            if first_active is not None:
+                self.network_combo.select_connection(first_active)
+                self.selected_connection = first_active
+
+        if self.selected_connection is not None:
+            self.refresh_status()
+        else:
+            self.dns_badge.text = "DNS: --"
+            self.mode_badge.text = "Select a network" if connections else "No networks found"
+            self.mode_badge.color = TEXT_SECONDARY
+            self.set_status("Select a network from the list.")
+
+    def _on_network_selected(self, connection: NetworkConnection) -> None:
+        self.selected_connection = connection
+        self.refresh_status()
+
     def refresh_status(self) -> None:
-        self.set_status("Checking network status...")
-        self._run_async(self.backend.get_status, self._apply_status_ui)
+        if self.selected_connection is None:
+            return
+        conn_name = self.selected_connection.name
+        self.set_status(f"Checking DNS for {conn_name}...")
+        self._run_async(lambda: self.backend.get_status(conn_name), self._apply_status_ui)
 
     def _apply_status_ui(self, status: NetworkStatus) -> None:
-        dev_info = f" ({status.device})" if status.device else ""
-        self.conn_label.text = f"Connection: {status.connection_name}{dev_info}  [{status.backend_name}]"
         dns_text = ", ".join(status.active_dns) if status.active_dns else "None"
         self.dns_badge.text = f"DNS: {dns_text}"
         self.mode_badge.text = "Mode: Custom DNS" if status.is_custom_dns else "Mode: Automatic (DHCP)"
@@ -738,6 +1029,11 @@ class DNSChangerRoot(BoxLayout):
         self.set_status("Network status updated.")
 
     def apply_current_inputs(self) -> None:
+        if self.selected_connection is None:
+            self.mode_badge.text = "Select a network first!"
+            self.mode_badge.color = WARN_COLOR
+            self.set_status("Please select a network first.", WARN_COLOR)
+            return
         primary = self.primary_input.text.strip()
         secondary = self.secondary_input.text.strip()
         err = validate_dns_pair(primary, secondary)
@@ -745,15 +1041,25 @@ class DNSChangerRoot(BoxLayout):
             self.set_status(err, DANGER_COLOR)
             return
         servers = [s for s in (primary, secondary) if s]
-        self.set_status(f"Applying DNS ({', '.join(servers)})...", WARN_COLOR)
+        conn_name = self.selected_connection.name
+        self.set_status(f"Applying DNS ({', '.join(servers)}) to {conn_name}...", WARN_COLOR)
         self._run_async(
-            lambda: self.backend.set_dns(servers),
+            lambda: self.backend.set_dns(servers, connection_name=conn_name),
             self._on_operation_complete,
         )
 
     def reset_to_dhcp(self) -> None:
-        self.set_status("Resetting DNS to automatic (DHCP)...", WARN_COLOR)
-        self._run_async(self.backend.reset_dns, self._on_operation_complete)
+        if self.selected_connection is None:
+            self.mode_badge.text = "Select a network first!"
+            self.mode_badge.color = WARN_COLOR
+            self.set_status("Please select a network first.", WARN_COLOR)
+            return
+        conn_name = self.selected_connection.name
+        self.set_status(f"Resetting {conn_name} DNS to automatic (DHCP)...", WARN_COLOR)
+        self._run_async(
+            lambda: self.backend.reset_dns(connection_name=conn_name),
+            self._on_operation_complete,
+        )
 
     def flush_dns_cache(self) -> None:
         self.set_status("Flushing DNS cache...", WARN_COLOR)
@@ -763,13 +1069,7 @@ class DNSChangerRoot(BoxLayout):
         color = SUCCESS_COLOR if result.success else DANGER_COLOR
         self.set_status(result.message, color)
         if result.success:
-            # Refresh displayed DNS status after successful change
-            threading.Thread(
-                target=lambda: Clock.schedule_once(
-                    lambda *_, st=self.backend.get_status(): self._apply_status_ui(st)
-                ),
-                daemon=True,
-            ).start()
+            self.refresh_networks()
 
     def test_all_latencies(self) -> None:
         self.set_status("Testing DNS server latencies...", WARN_COLOR)

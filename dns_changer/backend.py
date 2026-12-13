@@ -26,6 +26,16 @@ def _default_runner(cmd: Sequence[str]) -> subprocess.CompletedProcess:
 
 
 @dataclass
+class NetworkConnection:
+    """A configured network connection or interface on the device."""
+
+    name: str
+    device: str
+    connection_type: str
+    is_active: bool
+
+
+@dataclass
 class NetworkStatus:
     """Current active network interface and DNS configuration."""
 
@@ -72,14 +82,24 @@ class DNSBackend:
             return self._run(["pkexec", *cmd])
         return proc
 
-    def get_status(self) -> NetworkStatus:
-        """Detect the active network connection and its current DNS servers."""
+    def list_connections(self) -> List[NetworkConnection]:
+        """List all configured network connections/interfaces on the device."""
         if self.system_name == "Linux":
-            return self._get_status_linux()
+            return self._list_connections_linux()
         if self.system_name == "Darwin":
-            return self._get_status_macos()
+            return self._list_connections_macos()
         if self.system_name == "Windows":
-            return self._get_status_windows()
+            return self._list_connections_windows()
+        return []
+
+    def get_status(self, connection_name: Optional[str] = None) -> NetworkStatus:
+        """Detect the active (or specified) network connection and its current DNS servers."""
+        if self.system_name == "Linux":
+            return self._get_status_linux(connection_name)
+        if self.system_name == "Darwin":
+            return self._get_status_macos(connection_name)
+        if self.system_name == "Windows":
+            return self._get_status_windows(connection_name)
         return NetworkStatus("", "", "", [], False, self.system_name)
 
     def set_dns(self, servers: List[str], connection_name: Optional[str] = None) -> OperationResult:
@@ -154,47 +174,122 @@ class DNSBackend:
                     return item
         return candidates[0]
 
-    def _get_status_linux(self) -> NetworkStatus:
+    def _list_connections_linux(self) -> List[NetworkConnection]:
+        if not shutil.which("nmcli"):
+            return []
+        proc = self._run(
+            ["nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"]
+        )
+        if proc.returncode != 0:
+            return []
+
+        # Map connection type -> first saved connection name for disconnected devices
+        saved_by_type: dict[str, str] = {}
+        conn_proc = self._run(["nmcli", "-t", "-f", "NAME,TYPE", "connection", "show"])
+        if conn_proc.returncode == 0:
+            for raw_line in conn_proc.stdout.splitlines():
+                line = raw_line.strip()
+                if not line or ":" not in line:
+                    continue
+                c_name, c_type = line.rsplit(":", 1)
+                c_name = c_name.strip()
+                c_type = c_type.strip()
+                if c_name and c_type not in self._IGNORED_TYPES and c_type not in saved_by_type:
+                    saved_by_type[c_type] = c_name
+
+        type_map = {
+            "wifi": "802-11-wireless",
+            "ethernet": "802-3-ethernet",
+        }
+
+        connections: List[NetworkConnection] = []
+        for raw_line in proc.stdout.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            parts = line.split(":")
+            if len(parts) < 4:
+                continue
+            device = parts[0].strip()
+            dev_type = parts[1].strip()
+            state = parts[2].strip().lower()
+            conn_name = ":".join(parts[3:]).strip()
+
+            if not device or dev_type in self._IGNORED_TYPES or device == "lo":
+                continue
+            if state == "unmanaged":
+                continue
+
+            is_active = state.startswith("connected") or state == "connecting"
+            if not conn_name:
+                nm_type = type_map.get(dev_type, dev_type)
+                conn_name = saved_by_type.get(nm_type, device)
+
+            connections.append(
+                NetworkConnection(
+                    name=conn_name,
+                    device=device,
+                    connection_type=dev_type,
+                    is_active=is_active,
+                )
+            )
+
+        pref_rank = {t: idx for idx, t in enumerate(self._PREFERRED_TYPES)}
+        connections.sort(
+            key=lambda c: (
+                not c.is_active,
+                pref_rank.get(c.connection_type, len(self._PREFERRED_TYPES)),
+                c.name.lower(),
+            )
+        )
+        return connections
+
+    def _get_status_linux(self, connection_name: Optional[str] = None) -> NetworkStatus:
         if not shutil.which("nmcli"):
             return NetworkStatus(
-                connection_name="Unknown",
+                connection_name=connection_name or "Unknown",
                 device="",
                 connection_type="",
-                active_dns=self._read_resolv_conf(),
+                active_dns=self._read_resolv_conf() if not connection_name else [],
                 is_custom_dns=False,
                 backend_name="resolv.conf (nmcli not found)",
             )
 
-        active_proc = self._run(
-            ["nmcli", "-t", "-f", "NAME,TYPE,DEVICE", "connection", "show", "--active"]
-        )
-        if active_proc.returncode != 0:
-            return NetworkStatus(
-                connection_name="Disconnected",
-                device="",
-                connection_type="",
-                active_dns=self._read_resolv_conf(),
-                is_custom_dns=False,
-                backend_name="nmcli",
-            )
+        name = connection_name or ""
+        conn_type = ""
+        device = ""
 
-        name, conn_type, device = self._parse_active_nmcli_connection(active_proc.stdout)
         if not name:
-            return NetworkStatus(
-                connection_name="No active connection",
-                device="",
-                connection_type="",
-                active_dns=self._read_resolv_conf(),
-                is_custom_dns=False,
-                backend_name="nmcli",
+            active_proc = self._run(
+                ["nmcli", "-t", "-f", "NAME,TYPE,DEVICE", "connection", "show", "--active"]
             )
+            if active_proc.returncode != 0:
+                return NetworkStatus(
+                    connection_name="Disconnected",
+                    device="",
+                    connection_type="",
+                    active_dns=self._read_resolv_conf(),
+                    is_custom_dns=False,
+                    backend_name="nmcli",
+                )
+
+            name, conn_type, device = self._parse_active_nmcli_connection(active_proc.stdout)
+            if not name:
+                return NetworkStatus(
+                    connection_name="No active connection",
+                    device="",
+                    connection_type="",
+                    active_dns=self._read_resolv_conf(),
+                    is_custom_dns=False,
+                    backend_name="nmcli",
+                )
 
         detail_proc = self._run(
             [
                 "nmcli",
                 "-t",
                 "-f",
-                "IP4.DNS,ipv4.dns,ipv4.ignore-auto-dns",
+                "connection.type,GENERAL.DEVICES,IP4.DNS,ipv4.dns,ipv4.ignore-auto-dns",
                 "connection",
                 "show",
                 name,
@@ -210,7 +305,11 @@ class DNSBackend:
                     continue
                 key, val = line.split(":", 1)
                 val = val.strip()
-                if key.startswith("IP4.DNS") and val:
+                if key == "connection.type" and val and not conn_type:
+                    conn_type = val
+                elif key == "GENERAL.DEVICES" and val and not device:
+                    device = val
+                elif key.startswith("IP4.DNS") and val:
                     active_dns.append(val)
                 elif key == "ipv4.dns" and val:
                     configured_dns = [v.strip() for v in val.replace(",", " ").split() if v.strip()]
@@ -218,7 +317,10 @@ class DNSBackend:
                     ignore_auto = val.lower() == "yes"
 
         if not active_dns:
-            active_dns = configured_dns or self._read_resolv_conf()
+            if connection_name:
+                active_dns = configured_dns
+            else:
+                active_dns = configured_dns or self._read_resolv_conf()
 
         is_custom = bool(ignore_auto or configured_dns)
         return NetworkStatus(
@@ -328,8 +430,29 @@ class DNSBackend:
                 return clean
         return ""
 
-    def _get_status_macos(self) -> NetworkStatus:
-        service = self._get_active_macos_service()
+    def _list_connections_macos(self) -> List[NetworkConnection]:
+        proc = self._run(["networksetup", "-listallnetworkservices"])
+        if proc.returncode != 0:
+            return []
+        active_service = self._get_active_macos_service()
+        connections: List[NetworkConnection] = []
+        for line in proc.stdout.splitlines():
+            clean = line.strip()
+            if not clean or clean.startswith("An asterisk") or clean.startswith("*"):
+                continue
+            connections.append(
+                NetworkConnection(
+                    name=clean,
+                    device="",
+                    connection_type="",
+                    is_active=(clean == active_service),
+                )
+            )
+        connections.sort(key=lambda c: (not c.is_active, c.name.lower()))
+        return connections
+
+    def _get_status_macos(self, connection_name: Optional[str] = None) -> NetworkStatus:
+        service = connection_name or self._get_active_macos_service()
         if not service:
             return NetworkStatus("No active service", "", "", [], False, "networksetup")
         proc = self._run(["networksetup", "-getdnsservers", service])
@@ -361,8 +484,34 @@ class DNSBackend:
 
     # --- Windows (netsh) ---
 
-    def _get_status_windows(self) -> NetworkStatus:
-        return NetworkStatus("Wi-Fi", "", "", [], False, "netsh")
+    def _list_connections_windows(self) -> List[NetworkConnection]:
+        proc = self._run(["netsh", "interface", "show", "interface"])
+        if proc.returncode != 0:
+            return [NetworkConnection("Wi-Fi", "", "", True)]
+        connections: List[NetworkConnection] = []
+        for line in proc.stdout.splitlines():
+            parts = line.split(None, 3)
+            if len(parts) < 4:
+                continue
+            admin_state, state, iface_type, name = parts
+            if admin_state.lower() in ("admin", "---") or state.lower() == "state":
+                continue
+            is_active = state.lower() == "connected"
+            connections.append(
+                NetworkConnection(
+                    name=name.strip(),
+                    device="",
+                    connection_type=iface_type.strip(),
+                    is_active=is_active,
+                )
+            )
+        if not connections:
+            return [NetworkConnection("Wi-Fi", "", "", True)]
+        connections.sort(key=lambda c: (not c.is_active, c.name.lower()))
+        return connections
+
+    def _get_status_windows(self, connection_name: Optional[str] = None) -> NetworkStatus:
+        return NetworkStatus(connection_name or "Wi-Fi", "", "", [], False, "netsh")
 
     def _set_dns_windows(self, servers: List[str], connection_name: Optional[str]) -> OperationResult:
         iface = connection_name or "Wi-Fi"
