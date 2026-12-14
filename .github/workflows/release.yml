@@ -16,15 +16,17 @@ jobs:
         include:
           - os_name: linux
             runner: ubuntu-latest
-            artifact_path: dist/dns-changer
+            artifact_path: |
+              dist/*.deb
+              dist/*.AppImage
             artifact_name: dns-changer-linux
           - os_name: windows
             runner: windows-latest
-            artifact_path: dist/dns-changer.exe
+            artifact_path: dist/dns-changer-*.exe
             artifact_name: dns-changer-windows
           - os_name: macos
             runner: macos-15-intel
-            artifact_path: dist/DNS-Changer-macOS.zip
+            artifact_path: dist/DNS-Changer-*-macOS.zip
             artifact_name: dns-changer-macos
 
     steps:
@@ -57,9 +59,111 @@ jobs:
           KIVY_GL_BACKEND: mock
         run: pyinstaller --noconfirm dns_changer.spec
 
+      - name: Determine release version
+        id: version
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="$(python -c 'import dns_changer; print(dns_changer.__version__)')"
+          fi
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+
+      - name: Package Windows executable
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: mv dist/dns-changer.exe "dist/dns-changer-${VERSION}.exe"
+
       - name: Package macOS .app bundle
         if: runner.os == 'macOS'
-        run: ditto -c -k --keepParent "dist/DNS Changer.app" "dist/DNS-Changer-macOS.zip"
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: ditto -c -k --keepParent "dist/DNS Changer.app" "dist/DNS-Changer-${VERSION}-macOS.zip"
+
+      - name: Package Linux .deb
+        if: runner.os == 'Linux'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          DEB_DIR="build/deb"
+          rm -rf "${DEB_DIR}"
+          mkdir -p "${DEB_DIR}/DEBIAN" \
+                   "${DEB_DIR}/usr/bin" \
+                   "${DEB_DIR}/usr/share/applications" \
+                   "${DEB_DIR}/usr/share/icons/hicolor/512x512/apps"
+
+          install -m 0755 dist/dns-changer "${DEB_DIR}/usr/bin/dns-changer"
+          install -m 0644 dns_changer/assets/icons/icon.png \
+            "${DEB_DIR}/usr/share/icons/hicolor/512x512/apps/dns-changer.png"
+
+          cat > "${DEB_DIR}/usr/share/applications/dns-changer.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=DNS Changer
+          Comment=TondarTech DNS Changer
+          Exec=/usr/bin/dns-changer
+          Icon=dns-changer
+          Categories=Network;Settings;
+          Terminal=false
+          EOF
+
+          cat > "${DEB_DIR}/DEBIAN/control" <<EOF
+          Package: dns-changer
+          Version: ${VERSION}
+          Section: net
+          Priority: optional
+          Architecture: amd64
+          Maintainer: TondarTech
+          Depends: network-manager, pkexec | policykit-1
+          Description: TondarTech DNS Changer
+           Cross-platform desktop DNS Changer built with Python and Kivy.
+          EOF
+
+          dpkg-deb --build --root-owner-group "${DEB_DIR}" "dist/dns-changer_${VERSION}_amd64.deb"
+
+      - name: Package Linux .AppImage
+        if: runner.os == 'Linux'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCH: x86_64
+        run: |
+          APP_DIR="build/AppDir"
+          rm -rf "${APP_DIR}"
+          mkdir -p "${APP_DIR}/usr/bin" \
+                   "${APP_DIR}/usr/share/icons/hicolor/512x512/apps"
+
+          install -m 0755 dist/dns-changer "${APP_DIR}/usr/bin/dns-changer"
+          install -m 0644 dns_changer/assets/icons/icon.png "${APP_DIR}/dns-changer.png"
+          install -m 0644 dns_changer/assets/icons/icon.png \
+            "${APP_DIR}/usr/share/icons/hicolor/512x512/apps/dns-changer.png"
+          ln -sf dns-changer.png "${APP_DIR}/.DirIcon"
+
+          cat > "${APP_DIR}/AppRun" <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/dns-changer" "$@"
+          EOF
+          chmod 0755 "${APP_DIR}/AppRun"
+
+          cat > "${APP_DIR}/dns-changer.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=DNS Changer
+          Comment=TondarTech DNS Changer
+          Exec=dns-changer
+          Icon=dns-changer
+          Categories=Network;Settings;
+          Terminal=false
+          EOF
+
+          curl -fsSL -o appimagetool.AppImage \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x appimagetool.AppImage
+          ./appimagetool.AppImage --appimage-extract-and-run "${APP_DIR}" \
+            "dist/dns-changer-${VERSION}-x86_64.AppImage"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
@@ -79,10 +183,15 @@ jobs:
         with:
           path: artifacts
 
+      - name: Determine release version
+        id: version
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "${GITHUB_OUTPUT}"
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            artifacts/dns-changer-linux/dns-changer
-            artifacts/dns-changer-windows/dns-changer.exe
-            artifacts/dns-changer-macos/DNS-Changer-macOS.zip
+            artifacts/dns-changer-linux/dns-changer_${{ steps.version.outputs.version }}_amd64.deb
+            artifacts/dns-changer-linux/dns-changer-${{ steps.version.outputs.version }}-x86_64.AppImage
+            artifacts/dns-changer-windows/dns-changer-${{ steps.version.outputs.version }}.exe
+            artifacts/dns-changer-macos/DNS-Changer-${{ steps.version.outputs.version }}-macOS.zip
