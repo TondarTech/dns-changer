@@ -208,3 +208,52 @@ def test_macos_and_windows_list_connections() -> None:
         NetworkConnection(name="Wi-Fi", device="", connection_type="Dedicated", is_active=True),
         NetworkConnection(name="Ethernet", device="", connection_type="Dedicated", is_active=False),
     ]
+
+
+def test_windows_get_status_static_and_dhcp() -> None:
+    def static_runner(cmd: Sequence[str]) -> subprocess.CompletedProcess:
+        assert cmd == ["netsh", "interface", "ip", "show", "dnsservers", "name=Ethernet"]
+        return _proc(
+            stdout=(
+                'Configuration for interface "Ethernet"\n'
+                "    Statically Configured DNS Servers:    1.1.1.1\n"
+                "                                          1.0.0.1\n"
+                "    Register with which suffix:           Primary only\n"
+            )
+        )
+
+    static_backend = DNSBackend(runner=static_runner, system_name="Windows")
+    static_status = static_backend.get_status(connection_name="Ethernet")
+    assert static_status.connection_name == "Ethernet"
+    assert static_status.active_dns == ["1.1.1.1", "1.0.0.1"]
+    assert static_status.is_custom_dns is True
+
+    def dhcp_runner(cmd: Sequence[str]) -> subprocess.CompletedProcess:
+        assert cmd == ["netsh", "interface", "ip", "show", "dnsservers", "name=Wi-Fi"]
+        return _proc(
+            stdout=(
+                'Configuration for interface "Wi-Fi"\n'
+                "    DNS servers configured through DHCP:  192.168.1.1\n"
+                "    Register with which suffix:           Primary only\n"
+            )
+        )
+
+    dhcp_backend = DNSBackend(runner=dhcp_runner, system_name="Windows")
+    dhcp_status = dhcp_backend.get_status(connection_name="Wi-Fi")
+    assert dhcp_status.connection_name == "Wi-Fi"
+    assert dhcp_status.active_dns == ["192.168.1.1"]
+    assert dhcp_status.is_custom_dns is False
+
+    def none_runner(_cmd: Sequence[str]) -> subprocess.CompletedProcess:
+        return _proc(
+            stdout=(
+                'Configuration for interface "Ethernet"\n'
+                "    DNS servers configured through DHCP:  None\n"
+                "    Register with which suffix:           Primary only\n"
+            )
+        )
+
+    none_backend = DNSBackend(runner=none_runner, system_name="Windows")
+    none_status = none_backend.get_status(connection_name="Ethernet")
+    assert none_status.active_dns == []
+    assert none_status.is_custom_dns is False

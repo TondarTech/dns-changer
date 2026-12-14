@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import platform
 import shutil
 import socket
@@ -511,7 +512,51 @@ class DNSBackend:
         return connections
 
     def _get_status_windows(self, connection_name: Optional[str] = None) -> NetworkStatus:
-        return NetworkStatus(connection_name or "Wi-Fi", "", "", [], False, "netsh")
+        iface = connection_name
+        if not iface:
+            active = next((c for c in self._list_connections_windows() if c.is_active), None)
+            iface = active.name if active else "Wi-Fi"
+
+        proc = self._run(["netsh", "interface", "ip", "show", "dnsservers", f"name={iface}"])
+        if proc.returncode != 0:
+            return NetworkStatus(iface, "", "", [], False, "netsh")
+
+        servers: List[str] = []
+        is_custom = False
+        in_dns_block = False
+
+        for raw_line in proc.stdout.splitlines():
+            stripped = raw_line.strip()
+            if not stripped:
+                in_dns_block = False
+                continue
+
+            if ":" in stripped:
+                label, value = stripped.split(":", 1)
+                label_lower = label.lower()
+                if "dns" in label_lower and ("server" in label_lower or "dhcp" in label_lower or "static" in label_lower):
+                    in_dns_block = True
+                    if "static" in label_lower:
+                        is_custom = True
+                    elif "dhcp" in label_lower:
+                        is_custom = False
+                    candidate = value.strip()
+                    if candidate and self._is_valid_ip(candidate):
+                        servers.append(candidate)
+                else:
+                    in_dns_block = False
+            elif in_dns_block and self._is_valid_ip(stripped):
+                servers.append(stripped)
+
+        return NetworkStatus(iface, "", "", servers, is_custom, "netsh")
+
+    @staticmethod
+    def _is_valid_ip(value: str) -> bool:
+        try:
+            ipaddress.ip_address(value)
+            return True
+        except ValueError:
+            return False
 
     def _set_dns_windows(self, servers: List[str], connection_name: Optional[str]) -> OperationResult:
         iface = connection_name or "Wi-Fi"
