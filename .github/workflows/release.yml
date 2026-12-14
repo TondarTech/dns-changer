@@ -35,13 +35,10 @@ jobs:
           - os_name: windows
             arch: x64
             runner: windows-latest
-            artifact_path: dist/dns-changer-*.exe
+            artifact_path: |
+              dist/dns-changer-*.exe
+              dist/dns-changer-*.msi
             artifact_name: dns-changer-windows-x64
-          - os_name: windows
-            arch: arm64
-            runner: windows-11-arm
-            artifact_path: dist/dns-changer-*.exe
-            artifact_name: dns-changer-windows-arm64
           - os_name: macos
             arch: x64
             runner: macos-15-intel
@@ -94,12 +91,107 @@ jobs:
           fi
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
 
-      - name: Package Windows executable
+      - name: Package Windows setup (.exe)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+          $iss = @"
+          [Setup]
+          AppId={{8D6E2A1B-4C3F-4F9A-9E12-7B5D4A3C2E1F}
+          AppName=TondarTech DNS Changer
+          AppVersion=$env:VERSION
+          AppPublisher=TondarTech
+          DefaultDirName={autopf}\TondarTech DNS Changer
+          DefaultGroupName=TondarTech DNS Changer
+          UninstallDisplayIcon={app}\dns-changer.exe
+          SetupIconFile=dns_changer\assets\icons\icon.ico
+          OutputDir=dist
+          OutputBaseFilename=dns-changer-$env:VERSION-windows-x64-setup
+          Compression=lzma2
+          SolidCompression=yes
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64compatible
+          PrivilegesRequired=admin
+
+          [Files]
+          Source: "dist\dns-changer.exe"; DestDir: "{app}"; Flags: ignoreversion
+
+          [Tasks]
+          Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+          [Icons]
+          Name: "{group}\DNS Changer"; Filename: "{app}\dns-changer.exe"
+          Name: "{autodesktop}\DNS Changer"; Filename: "{app}\dns-changer.exe"; Tasks: desktopicon
+
+          [Run]
+          Filename: "{app}\dns-changer.exe"; Description: "{cm:LaunchProgram,DNS Changer}"; Flags: nowait postinstall skipifsilent
+          "@
+          Set-Content -Path "build\installer.iss" -Value $iss -Encoding UTF8
+
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "build\installer.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package Windows MSI (.msi)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+          $msiVersion = ($env:VERSION -split '-')[0]
+          $wxs = @"
+          <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+            <Package Name="TondarTech DNS Changer"
+                     Manufacturer="TondarTech"
+                     Version="`$(var.AppVersion)"
+                     UpgradeCode="8D6E2A1B-4C3F-4F9A-9E12-7B5D4A3C2E1F"
+                     Scope="perMachine">
+              <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+              <MediaTemplate EmbedCab="yes" />
+              <Icon Id="AppIcon.ico" SourceFile="dns_changer\assets\icons\icon.ico" />
+              <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+
+              <StandardDirectory Id="ProgramFiles64Folder">
+                <Directory Id="INSTALLFOLDER" Name="TondarTech DNS Changer">
+                  <Component Id="MainExecutable" Guid="*">
+                    <File Id="DnsChangerExe" Source="dist\dns-changer.exe" KeyPath="yes">
+                      <Shortcut Id="StartMenuShortcut"
+                                Directory="ProgramMenuFolder"
+                                Name="DNS Changer"
+                                Icon="AppIcon.ico"
+                                Advertise="yes" />
+                    </File>
+                  </Component>
+                </Directory>
+              </StandardDirectory>
+
+              <StandardDirectory Id="ProgramMenuFolder" />
+
+              <Feature Id="ProductFeature" Title="TondarTech DNS Changer" Level="1">
+                <ComponentRef Id="MainExecutable" />
+              </Feature>
+            </Package>
+          </Wix>
+          "@
+          Set-Content -Path "build\installer.wxs" -Value $wxs -Encoding UTF8
+
+          dotnet tool install --global wix --version 5.*
+          wix build "build\installer.wxs" -d "AppVersion=$msiVersion" -arch x64 -o "dist\dns-changer-$env:VERSION-windows-x64.msi"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package Windows portable (.exe)
         if: runner.os == 'Windows'
         shell: bash
         env:
           VERSION: ${{ steps.version.outputs.version }}
-        run: mv dist/dns-changer.exe "dist/dns-changer-${VERSION}-windows-${{ matrix.arch }}.exe"
+        run: mv dist/dns-changer.exe "dist/dns-changer-${VERSION}-windows-${{ matrix.arch }}-portable.exe"
 
       - name: Package macOS .app bundle
         if: runner.os == 'macOS'
@@ -219,7 +311,8 @@ jobs:
             artifacts/dns-changer-linux-x64/dns-changer-${{ steps.version.outputs.version }}-linux-x64.appimage
             artifacts/dns-changer-linux-arm64/dns-changer-${{ steps.version.outputs.version }}-linux-arm64.deb
             artifacts/dns-changer-linux-arm64/dns-changer-${{ steps.version.outputs.version }}-linux-arm64.appimage
-            artifacts/dns-changer-windows-x64/dns-changer-${{ steps.version.outputs.version }}-windows-x64.exe
-            artifacts/dns-changer-windows-arm64/dns-changer-${{ steps.version.outputs.version }}-windows-arm64.exe
+            artifacts/dns-changer-windows-x64/dns-changer-${{ steps.version.outputs.version }}-windows-x64-portable.exe
+            artifacts/dns-changer-windows-x64/dns-changer-${{ steps.version.outputs.version }}-windows-x64-setup.exe
+            artifacts/dns-changer-windows-x64/dns-changer-${{ steps.version.outputs.version }}-windows-x64.msi
             artifacts/dns-changer-macos-x64/dns-changer-${{ steps.version.outputs.version }}-macos-x64.zip
             artifacts/dns-changer-macos-arm64/dns-changer-${{ steps.version.outputs.version }}-macos-arm64.zip
