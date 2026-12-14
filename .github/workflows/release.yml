@@ -107,8 +107,8 @@ jobs:
           DefaultDirName={autopf}\TondarTech DNS Changer
           DefaultGroupName=TondarTech DNS Changer
           UninstallDisplayIcon={app}\dns-changer.exe
-          SetupIconFile=dns_changer\assets\icons\icon.ico
-          OutputDir=dist
+          SetupIconFile=..\dns_changer\assets\icons\icon.ico
+          OutputDir=..\dist
           OutputBaseFilename=dns-changer-$env:VERSION-windows-x64-setup
           Compression=lzma2
           SolidCompression=yes
@@ -117,7 +117,7 @@ jobs:
           PrivilegesRequired=admin
 
           [Files]
-          Source: "dist\dns-changer.exe"; DestDir: "{app}"; Flags: ignoreversion
+          Source: "..\dist\dns-changer.exe"; DestDir: "{app}"; Flags: ignoreversion
 
           [Tasks]
           Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
